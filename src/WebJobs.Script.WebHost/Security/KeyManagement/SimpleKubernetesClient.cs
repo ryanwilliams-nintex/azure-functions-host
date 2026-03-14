@@ -29,25 +29,29 @@ namespace Microsoft.Azure.WebJobs.Script.WebHost
         private readonly HttpClient _httpClient;
         private readonly IEnvironment _environment;
         private readonly ILogger _logger;
+        private readonly Func<AutoRecoveringFileSystemWatcher> _fileSystemWatcherFactory;
         private Action _watchCallback;
         private bool _disposed;
         private AutoRecoveringFileSystemWatcher _fileWatcher;
 
-        public SimpleKubernetesClient(IEnvironment environment, ILogger logger) : this(environment, CreateHttpClient(), logger)
-        { }
+        public SimpleKubernetesClient(IEnvironment environment, ILogger logger) : this(environment, CreateHttpClient(), logger, CreateAutoRecoveringFileSystemWatcher())
+        {}
 
         // for testing
-        internal SimpleKubernetesClient(IEnvironment environment, HttpClient client, ILogger logger)
+        internal SimpleKubernetesClient(IEnvironment environment, HttpClient client, ILogger logger, Func<AutoRecoveringFileSystemWatcher> fileSystemWatcherFactory)
         {
             _httpClient = client;
             _environment = environment;
             _logger = logger;
+            _fileSystemWatcherFactory = fileSystemWatcherFactory;
             Task.Run(() => RunWatcher());
         }
 
         private string KubernetesObjectName => _environment.GetEnvironmentVariable(EnvironmentSettingNames.AzureWebJobsKubernetesSecretName);
 
         public bool IsWritable => !string.IsNullOrEmpty(KubernetesObjectName);
+
+        internal AutoRecoveringFileSystemWatcher FileWatcher => _fileWatcher;
 
         public async Task<IDictionary<string, string>> GetSecrets()
         {
@@ -96,18 +100,9 @@ namespace Microsoft.Azure.WebJobs.Script.WebHost
 
         private async Task RunWatcher()
         {
-            while (!_disposed)
-            {
-                // watch API requests terminate after 4 minutes
-                await RunWatcherInternal();
-            }
-        }
-
-        private async Task RunWatcherInternal()
-        {
             if (string.IsNullOrEmpty(KubernetesObjectName) && FileUtility.DirectoryExists(KubernetesSecretsDir))
             {
-                _fileWatcher = new AutoRecoveringFileSystemWatcher(KubernetesSecretsDir);
+                _fileWatcher = _fileSystemWatcherFactory();
                 _fileWatcher.Changed += (object sender, FileSystemEventArgs e)
                     => _watchCallback?.Invoke();
             }
@@ -271,6 +266,11 @@ namespace Microsoft.Azure.WebJobs.Script.WebHost
 
             client.DefaultRequestHeaders.Add(HeaderNames.UserAgent, ScriptConstants.HostUserAgent);
             return client;
+        }
+
+        private static Func<AutoRecoveringFileSystemWatcher> CreateAutoRecoveringFileSystemWatcher()
+        {
+            return () => new AutoRecoveringFileSystemWatcher(KubernetesSecretsDir);
         }
 
         private static bool ServerCertificateValidationCallback(
